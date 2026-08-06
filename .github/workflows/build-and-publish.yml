@@ -40,11 +40,20 @@ jobs:
       - name: Export NDK home
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
+      - name: Cache cargo-c (skip the ~5 min source build on repeat runs)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+          # Bump the suffix when upgrading cargo-c or the Rust toolchain.
+          key: cargo-c-${{ runner.os }}-2026-08-06-v1
+
       - name: Rust + cargo-c (builds the libdovi C library; Android cross env set per ABI below)
         run: |
           rustup update stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
-          cargo install cargo-c --locked
+          if ! command -v cargo-cinstall >/dev/null 2>&1; then cargo install cargo-c --locked; fi
 
       - name: Fetch dovi_tool (libdovi source) @ ${{ env.LIBDOVI_REF }}
         run: |
