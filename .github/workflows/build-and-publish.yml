@@ -69,8 +69,10 @@ jobs:
             export "CC_$t_=$NDK_BIN/$cc"
             export "AR_$t_=$NDK_BIN/llvm-ar"
             export "CARGO_TARGET_${tU}_LINKER=$NDK_BIN/$cc"
-            # cinstall builds libdovi.a/.so + installs the C headers under the prefix.
-            (cd dolby_vision && cargo cinstall --release --target "$t" --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
+            # The clone dir "dolby_vision" IS the dovi_tool workspace root; target the
+            # dolby_vision crate explicitly (-p) with its capi feature (the C API).
+            cargo cinstall --release --target "$t" --features capi \
+              -p dolby_vision --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi"
             cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
           done
 
