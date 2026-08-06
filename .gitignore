@@ -1,0 +1,19 @@
+# Build outputs
+build/
+out/
+*.o
+*.so
+*.a
+*.aar
+
+# Gradle (kept minimal — this repo is CI-build oriented)
+.gradle/
+build/
+local.properties
+
+# OS/editor
+.DS_Store
+Thumbs.db
+*.iml
+.idea/
+.vscode/

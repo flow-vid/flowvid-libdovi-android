@@ -1,0 +1,98 @@
+# Builds libdovi + the FlowVid JNI bridge into an AAR and publishes it to a GitHub Release.
+# Triggered by a version tag. RECONCILE ON FIRST RUN (Rust/cargo-ndk + NDK versions vs the pinned
+# dolby_vision crate) — the same was true for the flowvid-media3-ffmpeg first run.
+
+name: Build & publish AAR
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  NDK_VERSION: "27.2.12479018"
+  # Pin quietvoid/dovi_tool (the `dolby_vision` crate provides the C-compatible libdovi API).
+  LIBDOVI_REPO: "quietvoid/dovi_tool"
+  LIBDOVI_REF: "2.3.3"
+  ABIS: "arm64-v8a armeabi-v7a x86 x86_64"
+  AAR_NAME: "flowvid-libdovi"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Android SDK + NDK
+        run: |
+          echo "y" | sdkmanager --install "platform-tools" "platforms;android-34" \
+            "ndk;${{ env.NDK_VERSION }}" >/dev/null
+          echo "$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Rust + cargo-ndk (to build the libdovi C static lib from the Rust crate)
+        run: |
+          rustup update stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Fetch dolby_vision (libdovi) @ ${{ env.LIBDOVI_REF }}
+        run: |
+          git clone --depth 1 --branch ${{ env.LIBDOVI_REF }} \
+            https://github.com/${{ env.LIBDOVI_REPO }} dolby_vision
+          # NOTE: the crate layout / C-lib build entrypoint is version-specific.
+          # Reconcile the path and feature flags against dolby_vision/README.md on first run.
+
+      - name: Build libdovi C static lib per ABI
+        run: |
+          mkdir -p out
+          for abi in ${{ env.ABIS }}; do
+            rust_target=$(case "$abi" in
+              arm64-v8a) echo aarch64-linux-android ;;
+              armeabi-v7a) echo armv7-linux-androideabi ;;
+              x86) echo i686-linux-android ;;
+              x86_64) echo x86_64-linux-android ;;
+            esac)
+            (cd dolby_vision && cargo-ndk -t "$rust_target" -o ../out/rust/"$abi" build --release)
+            # Copy the produced libdovi.a (path per the crate's build output).
+            cp out/rust/"$abi"/*/release/libdovi.a out/libdovi-$abi.a || \
+              cp out/rust/"$abi"/release/libdovi.a out/libdovi-$abi.a || true
+          done
+
+      - name: Configure + build JNI .so per ABI (CMake + NDK)
+        run: |
+          mkdir -p build && cd build
+          for abi in ${{ env.ABIS }}; do
+            api=$(case "$abi" in arm64-v8a|armeabi-v7a) echo 21 ;; *) echo 21 ;; esac)
+            toolchain="$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}/build/cmake/android.toolchain.cmake"
+            cmake ../bridge \
+              -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
+              -DANDROID_ABI="$abi" \
+              -DANDROID_PLATFORM=android-$api \
+              -DDOVI_LIBDOVI_STATIC_LIB="$GITHUB_WORKSPACE/out/libdovi-$abi.a" \
+              -DDOVI_LIBDOVI_INCLUDE_DIR="$GITHUB_WORKSPACE/dolby_vision/.../include"
+            cmake --build . --config Release
+            mkdir -p ../out/aar/jni/"$abi"
+            cp libflowvid_libdovi.so ../out/aar/jni/"$abi"/
+            rm -rf CMakeCache.txt CMakeFiles
+          done
+
+      - name: Assemble AAR
+        run: |
+          cd out/aar
+          cp "$GITHUB_WORKSPACE/aar/AndroidManifest.xml" AndroidManifest.xml
+          touch R.txt
+          zip -r "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar" AndroidManifest.xml R.txt jni
+          ls -la "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar"
+
+      - name: Publish AAR to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.AAR_NAME }}-release.aar
+          generate_release_notes: false

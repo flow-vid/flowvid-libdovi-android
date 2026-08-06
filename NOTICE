@@ -1,0 +1,11 @@
+This repository's own build scripts, JNI bridge and documentation are MIT-licensed (see LICENSE).
+
+The AAR it produces bundles third-party components under their own licenses:
+
+  - libdovi (Dolby Vision RPU parser/converter, C-compatible interface of the
+    `dolby_vision` crate) — MIT
+        https://github.com/quietvoid/dovi_tool
+
+libdovi is MIT (permissive, no copyleft), so it may be linked into a closed-source commercial
+application. The copyright notice must be preserved; ship it in the consuming app's in-app
+licenses screen alongside the repository URL above.
