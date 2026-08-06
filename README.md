@@ -39,6 +39,12 @@ plain C++, `RegisterNatives` — no package-name coupling), and attaches
 > The exact libdovi build step is **reconciled on the first CI run** (Rust/cargo-ndk version vs the
 > pinned crate). The same was true for the media3-ffmpeg first run — expect one or two iterations.
 
+> The bridge's C API calls were reconciled against the pinned `rpu_parser.h` on the first real
+> compile (v0.0.6): there is **no `dovi_has_error`** — libdovi stores parse/convert errors inside
+> the opaque `DoviRpuOpaque` and you read them with `dovi_rpu_get_error()` (null on success). The
+> length-delimited rewrite path re-prefixes each converted NAL with its AVCC length. Annex-B
+> framing is still scaffold (returns 0 → app falls back to strip/mpv).
+
 ## Usage
 
 Download the `.aar` from [Releases](../../releases), place it in the app's `libs/`, and add:
