@@ -275,26 +275,17 @@ Java_com_flowvid_libdovi_DoviBridge_nativeProcessVideoSample(
     return w;
 }
 
-// Register natives so the app's Kotlin class can live in any package.
-static const JNINativeMethod kMethods[] = {
-    {"nativeBridgeAvailable", "()Z",
-     reinterpret_cast<void*>(&Java_com_flowvid_libdovi_DoviBridge_nativeBridgeAvailable)},
-    {"nativeConvertDv7RpuToDv81", "([BI)[B",
-     reinterpret_cast<void*>(&Java_com_flowvid_libdovi_DoviBridge_nativeConvertDv7RpuToDv81)},
-    {"nativeProcessVideoSample",
-     "([BIII[BZIZ)[I",
-     reinterpret_cast<void*>(&Java_com_flowvid_libdovi_DoviBridge_nativeProcessVideoSample)},
-};
-
-extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
-    JNIEnv* env = nullptr;
-    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-    jclass cls = env->FindClass("com/flowvid/libdovi/DoviBridge");
-    if (cls == nullptr) return JNI_ERR;
-    if (env->RegisterNatives(cls, kMethods, sizeof(kMethods) / sizeof(kMethods[0])) < 0) {
-        return JNI_ERR;
-    }
-    env->DeleteLocalRef(cls);
-    LOGI("flowvid_libdovi loaded (real=%d)", DOVI_REAL_LINKED);
+// The three native methods are exported as `Java_com_flowvid_libdovi_DoviBridge_*` (defined above
+// with `extern "C" JNIEXPORT`), so the JVM resolves them BY NAME on first call — no registration is
+// required and JNI_OnLoad can stay a no-op.
+//
+// WHY (fixed 2026-08-06): this bridge previously did FindClass + RegisterNatives inside JNI_OnLoad.
+// On some 32-bit Android TV builds (this TCL included — Android 12, armeabi-v7a only),
+// FindClass("com/flowvid/libdovi/DoviBridge") resolves against a classloader that cannot see the
+// app class and returns null → JNI_OnLoad returns JNI_ERR → System.loadLibrary throws → the whole
+// P7→8.1 converter stayed dead, so P7 streams fell back to mpv (HDR10) and that path could OOM.
+// Name-based binding never touches FindClass and is the most basic, most reliable JNI mechanism.
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+    LOGI("flowvid_libdovi loaded (name-based binding, real=%d)", DOVI_REAL_LINKED);
     return JNI_VERSION_1_6;
 }

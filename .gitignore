@@ -5,6 +5,9 @@ out/
 *.so
 *.a
 *.aar
+# Local (Windows) build scratch — never commit
+local-build/
+build-cmake-*/
 
 # Prebuilt libdovi.a files + headers are committed on purpose (prebuilt CI model).
 !prebuilt/
