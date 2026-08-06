@@ -46,12 +46,10 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           cargo install cargo-c --locked
 
-      - name: Fetch dolby_vision (libdovi) @ ${{ env.LIBDOVI_REF }}
+      - name: Fetch dovi_tool (libdovi source) @ ${{ env.LIBDOVI_REF }}
         run: |
           git clone --depth 1 --branch ${{ env.LIBDOVI_REF }} \
-            https://github.com/${{ env.LIBDOVI_REPO }} dolby_vision
-          # NOTE: the crate layout / C-lib build entrypoint is version-specific.
-          # Reconcile the path and feature flags against dolby_vision/README.md on first run.
+            https://github.com/${{ env.LIBDOVI_REPO }} dovi_tool
 
       - name: Build libdovi C library per ABI (cargo-c + NDK cross env)
         run: |
@@ -69,10 +67,13 @@ jobs:
             export "CC_$t_=$NDK_BIN/$cc"
             export "AR_$t_=$NDK_BIN/llvm-ar"
             export "CARGO_TARGET_${tU}_LINKER=$NDK_BIN/$cc"
-            # The clone dir "dolby_vision" IS the dovi_tool workspace root; target the
-            # dolby_vision crate explicitly (-p) with its capi feature (the C API).
-            cargo cinstall --release --target "$t" --features capi \
-              -p dolby_vision --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi"
+            # cargo-c identifies the C-library package by its `capi` feature, so cd into the
+            # dolby_vision CRATE dir (dovi_tool/dolby_vision) — the current package then has
+            # `capi`. --target makes libdir default to `lib` (we force it anyway).
+            (cd dovi_tool/dolby_vision && cargo cinstall --release --target "$t" \
+              --features capi --libdir lib --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
+            ls -la out/libdovi-$abi/lib/ out/libdovi-$abi/include/libdovi/
+            test -f out/libdovi-$abi/lib/libdovi.a
             cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
           done
 
