@@ -63,7 +63,7 @@ jobs:
               armeabi-v7a) t=armv7-linux-androideabi; cc=armv7a-linux-androideabi26-clang ;;
               x86) t=i686-linux-android; cc=i686-linux-android26-clang ;;
               x86_64) t=x86_64-linux-android; cc=x86_64-linux-android26-clang ;;
-            esac)
+            esac
             t_=$(echo "$t" | tr '-' '_')
             tU=$(echo "$t_" | tr '[:lower:]' '[:upper:]')
             export "CC_$t_=$NDK_BIN/$cc"
