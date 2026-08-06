@@ -1,5 +1,5 @@
 # Builds libdovi + the FlowVid JNI bridge into an AAR and publishes it to a GitHub Release.
-# Triggered by a version tag. RECONCILE ON FIRST RUN (Rust/cargo-ndk + NDK versions vs the pinned
+# Triggered by a version tag. RECONCILE ON FIRST RUN (Rust/cargo-c + NDK versions vs the pinned
 # dolby_vision crate) — the same was true for the flowvid-media3-ffmpeg first run.
 
 name: Build & publish AAR
@@ -20,6 +20,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # required to create GitHub Releases and upload the AAR
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,17 +32,20 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      # Same as flowvid-media3-ffmpeg: setup-android puts `sdkmanager` on PATH.
       - name: Android SDK + NDK
-        run: |
-          echo "y" | sdkmanager --install "platform-tools" "platforms;android-34" \
-            "ndk;${{ env.NDK_VERSION }}" >/dev/null
-          echo "$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+        uses: android-actions/setup-android@v3
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        run: sdkmanager --install "ndk;${{ env.NDK_VERSION }}"
+      - name: Export NDK home
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      - name: Rust + cargo-ndk (to build the libdovi C static lib from the Rust crate)
+      - name: Rust + cargo-ndk + cargo-c (libdovi C library is built with cargo-c)
         run: |
           rustup update stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           cargo install cargo-ndk --locked
+          cargo install cargo-c --locked
 
       - name: Fetch dolby_vision (libdovi) @ ${{ env.LIBDOVI_REF }}
         run: |
@@ -49,7 +54,7 @@ jobs:
           # NOTE: the crate layout / C-lib build entrypoint is version-specific.
           # Reconcile the path and feature flags against dolby_vision/README.md on first run.
 
-      - name: Build libdovi C static lib per ABI
+      - name: Build libdovi C library per ABI (cargo-c cinstall via cargo-ndk)
         run: |
           mkdir -p out
           for abi in ${{ env.ABIS }}; do
@@ -59,24 +64,22 @@ jobs:
               x86) echo i686-linux-android ;;
               x86_64) echo x86_64-linux-android ;;
             esac)
-            (cd dolby_vision && cargo-ndk -t "$rust_target" -o ../out/rust/"$abi" build --release)
-            # Copy the produced libdovi.a (path per the crate's build output).
-            cp out/rust/"$abi"/*/release/libdovi.a out/libdovi-$abi.a || \
-              cp out/rust/"$abi"/release/libdovi.a out/libdovi-$abi.a || true
+            # cinstall builds libdovi.a/.so + installs the C headers under the prefix.
+            (cd dolby_vision && cargo-ndk -t "$rust_target" cinstall --release --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
+            cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
           done
 
       - name: Configure + build JNI .so per ABI (CMake + NDK)
         run: |
           mkdir -p build && cd build
           for abi in ${{ env.ABIS }}; do
-            api=$(case "$abi" in arm64-v8a|armeabi-v7a) echo 21 ;; *) echo 21 ;; esac)
-            toolchain="$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}/build/cmake/android.toolchain.cmake"
+            toolchain="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
             cmake ../bridge \
               -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
               -DANDROID_ABI="$abi" \
-              -DANDROID_PLATFORM=android-$api \
+              -DANDROID_PLATFORM=android-21 \
               -DDOVI_LIBDOVI_STATIC_LIB="$GITHUB_WORKSPACE/out/libdovi-$abi.a" \
-              -DDOVI_LIBDOVI_INCLUDE_DIR="$GITHUB_WORKSPACE/dolby_vision/.../include"
+              -DDOVI_LIBDOVI_INCLUDE_DIR="$GITHUB_WORKSPACE/out/libdovi-arm64-v8a/include"
             cmake --build . --config Release
             mkdir -p ../out/aar/jni/"$abi"
             cp libflowvid_libdovi.so ../out/aar/jni/"$abi"/

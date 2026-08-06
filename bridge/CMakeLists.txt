@@ -19,4 +19,5 @@ if(DOVI_LIBDOVI_STATIC_LIB AND DOVI_LIBDOVI_INCLUDE_DIR)
   target_compile_definitions(flowvid_libdovi PRIVATE DOVI_REAL_LINKED=1)
 endif()
 
-target_link_libraries(flowvid_libdovi PRIVATE log)
+# Rust staticlibs also need the C runtime (dl/m) — listed up front to save a first-run link round-trip.
+target_link_libraries(flowvid_libdovi PRIVATE log dl m)
