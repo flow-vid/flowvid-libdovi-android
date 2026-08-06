@@ -40,11 +40,10 @@ jobs:
       - name: Export NDK home
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      - name: Rust + cargo-ndk + cargo-c (libdovi C library is built with cargo-c)
+      - name: Rust + cargo-c (builds the libdovi C library; Android cross env set per ABI below)
         run: |
           rustup update stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
-          cargo install cargo-ndk --locked
           cargo install cargo-c --locked
 
       - name: Fetch dolby_vision (libdovi) @ ${{ env.LIBDOVI_REF }}
@@ -54,18 +53,24 @@ jobs:
           # NOTE: the crate layout / C-lib build entrypoint is version-specific.
           # Reconcile the path and feature flags against dolby_vision/README.md on first run.
 
-      - name: Build libdovi C library per ABI (cargo-c cinstall via cargo-ndk)
+      - name: Build libdovi C library per ABI (cargo-c + NDK cross env)
         run: |
           mkdir -p out
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           for abi in ${{ env.ABIS }}; do
-            rust_target=$(case "$abi" in
-              arm64-v8a) echo aarch64-linux-android ;;
-              armeabi-v7a) echo armv7-linux-androideabi ;;
-              x86) echo i686-linux-android ;;
-              x86_64) echo x86_64-linux-android ;;
+            case "$abi" in
+              arm64-v8a) t=aarch64-linux-android; cc=aarch64-linux-android26-clang ;;
+              armeabi-v7a) t=armv7-linux-androideabi; cc=armv7a-linux-androideabi26-clang ;;
+              x86) t=i686-linux-android; cc=i686-linux-android26-clang ;;
+              x86_64) t=x86_64-linux-android; cc=x86_64-linux-android26-clang ;;
             esac)
+            t_=$(echo "$t" | tr '-' '_')
+            tU=$(echo "$t_" | tr '[:lower:]' '[:upper:]')
+            export "CC_$t_=$NDK_BIN/$cc"
+            export "AR_$t_=$NDK_BIN/llvm-ar"
+            export "CARGO_TARGET_${tU}_LINKER=$NDK_BIN/$cc"
             # cinstall builds libdovi.a/.so + installs the C headers under the prefix.
-            (cd dolby_vision && cargo-ndk -t "$rust_target" cinstall --release --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
+            (cd dolby_vision && cargo cinstall --release --target "$t" --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
             cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
           done
 
