@@ -1,6 +1,11 @@
 # Builds libdovi + the FlowVid JNI bridge into an AAR and publishes it to a GitHub Release.
-# Triggered by a version tag. RECONCILE ON FIRST RUN (Rust/cargo-c + NDK versions vs the pinned
-# dolby_vision crate) — the same was true for the flowvid-media3-ffmpeg first run.
+# Triggered by a version tag.
+#
+# PREBUILT MODEL (2026-08-06): commit the four libdovi.a files + headers under `prebuilt/` to skip
+# the ~5 min Rust build on every run (the workflow auto-detects them). To seed `prebuilt/`, either
+# build locally or grab `libdovi-*.a` + `include/libdovi` from a previous release's assets (the
+# workflow publishes the .a files). Until `prebuilt/` exists, the workflow builds libdovi from
+# source as before.
 
 name: Build & publish AAR
 
@@ -40,7 +45,20 @@ jobs:
       - name: Export NDK home
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
+      # Prebuilt model: if all 4 libdovi.a files + headers are committed under prebuilt/, skip the
+      # Rust build entirely (the C library is the same; only the JNI .so is built by CMake).
+      - name: Check for prebuilt libdovi.a files
+        id: prebuilt
+        run: |
+          missing=0
+          for abi in ${{ env.ABIS }}; do
+            if [ ! -f "prebuilt/libdovi-$abi.a" ]; then missing=1; fi
+          done
+          if [ ! -d "prebuilt/include/libdovi" ]; then missing=1; fi
+          echo "has_prebuilt=$([ "$missing" = "0" ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+
       - name: Cache cargo-c (skip the ~5 min source build on repeat runs)
+        if: steps.prebuilt.outputs.has_prebuilt == '0'
         uses: actions/cache@v4
         with:
           path: |
@@ -50,17 +68,20 @@ jobs:
           key: cargo-c-${{ runner.os }}-2026-08-06-v1
 
       - name: Rust + cargo-c (builds the libdovi C library; Android cross env set per ABI below)
+        if: steps.prebuilt.outputs.has_prebuilt == '0'
         run: |
           rustup update stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           if ! command -v cargo-cinstall >/dev/null 2>&1; then cargo install cargo-c --locked; fi
 
       - name: Fetch dovi_tool (libdovi source) @ ${{ env.LIBDOVI_REF }}
+        if: steps.prebuilt.outputs.has_prebuilt == '0'
         run: |
           git clone --depth 1 --branch ${{ env.LIBDOVI_REF }} \
             https://github.com/${{ env.LIBDOVI_REPO }} dovi_tool
 
       - name: Build libdovi C library per ABI (cargo-c + NDK cross env)
+        if: steps.prebuilt.outputs.has_prebuilt == '0'
         run: |
           mkdir -p out
           NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -85,6 +106,18 @@ jobs:
             test -f out/libdovi-$abi/lib/libdovi.a
             cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
           done
+
+      # Prebuilt model: copy the committed .a files + headers into the same layout the build step
+      # produces, so the CMake steps below are identical either way.
+      - name: Use committed prebuilt libdovi.a files
+        if: steps.prebuilt.outputs.has_prebuilt == '1'
+        run: |
+          mkdir -p out
+          for abi in ${{ env.ABIS }}; do
+            cp prebuilt/libdovi-$abi.a out/libdovi-$abi.a
+          done
+          mkdir -p out/libdovi-arm64-v8a/include
+          cp -r prebuilt/include/libdovi out/libdovi-arm64-v8a/include/
 
       - name: Configure + build JNI .so per ABI (CMake + NDK)
         run: |
@@ -111,8 +144,13 @@ jobs:
           zip -r "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar" AndroidManifest.xml R.txt jni
           ls -la "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar"
 
-      - name: Publish AAR to GitHub Release
+      - name: Publish AAR (+ libdovi.a, to seed prebuilt/) to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.AAR_NAME }}-release.aar
+          files: |
+            ${{ env.AAR_NAME }}-release.aar
+            out/libdovi-arm64-v8a.a
+            out/libdovi-armeabi-v7a.a
+            out/libdovi-x86.a
+            out/libdovi-x86_64.a
           generate_release_notes: false

@@ -282,7 +282,7 @@ static const JNINativeMethod kMethods[] = {
     {"nativeConvertDv7RpuToDv81", "([BI)[B",
      reinterpret_cast<void*>(&Java_com_flowvid_libdovi_DoviBridge_nativeConvertDv7RpuToDv81)},
     {"nativeProcessVideoSample",
-     "([BIIII[BZIZ)[I",
+     "([BIII[BZIZ)[I",
      reinterpret_cast<void*>(&Java_com_flowvid_libdovi_DoviBridge_nativeProcessVideoSample)},
 };
 

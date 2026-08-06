@@ -45,6 +45,14 @@ plain C++, `RegisterNatives` — no package-name coupling), and attaches
 > length-delimited rewrite path re-prefixes each converted NAL with its AVCC length. Annex-B
 > framing is still scaffold (returns 0 → app falls back to strip/mpv).
 
+> **JNI signature (v0.0.9):** `nativeProcessVideoSample` is registered as `([BIII[BZIZ)[I` — three
+> ints (`sampleLen, nalFormat, nalLengthFieldLength`) before the `outBuffer` byte array. The app's
+> `com.flowvid.libdovi.DoviBridge` must declare exactly that.
+
+> **Prebuilt libdovi model (2026-08-06):** commit `prebuilt/libdovi-<abi>.a` + `include/libdovi` to
+> skip the ~5 min Rust build on every run (workflow auto-detects; see `prebuilt/README.md`). The
+> workflow publishes the `.a` files as release assets to seed it.
+
 ## Usage
 
 Download the `.aar` from [Releases](../../releases), place it in the app's `libs/`, and add:
