@@ -27,7 +27,7 @@ is populated as a draft, checked by digest, and only then published under GitHub
 | --- | --- |
 | libdovi | `d1abe0e27ff2c7ab3339614d06db9f8a058af6b2` (tag `libdovi-3.4.0`) |
 | Rust | `1.92.0` |
-| cargo-c | `0.10.24` |
+| cargo-c | `0.10.21` |
 | Android NDK | `27.2.12479018` |
 | Android platform | API 21 |
 | ABIs | arm64-v8a, armeabi-v7a, x86, x86_64 |
