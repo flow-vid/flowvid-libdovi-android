@@ -1,6 +1,6 @@
-// FlowVid JNI bridge for libdovi — Dolby Vision Profile 7 -> 8.1 RPU conversion.
+// FlowVid JNI bridge for libdovi: Dolby Vision Profile 7 -> 8.1 RPU conversion.
 //
-// OUR OWN implementation (no code from NuvioTV/NuvioMobile — that app is GPL-3.0).
+// Original FlowVid implementation using libdovi's public MIT-licensed C API.
 // Calls the public C API of libdovi (quietvoid, MIT) whose declarations live in
 // <libdovi>/rpu_parser.h (SPDX-License-Identifier: MIT).
 //

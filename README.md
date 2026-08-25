@@ -36,12 +36,16 @@ A release contains the versioned AAR, four static `libdovi` archives, `build-man
 `SHA256SUMS.txt` and a GitHub build-provenance attestation. GitHub Actions dependencies are pinned to
 full commit SHAs.
 
-After reviewing and committing the recipe, create a new immutable release tag:
+The current immutable release is [`v0.1.2`](../../releases/tag/v0.1.2). Its AAR SHA-256 is
+`05824f6f704dc9b5882f0d8051af222a0ee889b4a026b532f90447545d15fe49`.
+
+Maintainers create a later release by pushing a new semantic-version tag after reviewing the pinned
+inputs. The workflow rejects a tag that does not match the Gradle artifact version.
 
 ```sh
-git tag v0.1.2
+git tag vX.Y.Z
 git push origin main
-git push origin v0.1.2
+git push origin vX.Y.Z
 ```
 
 ## Usage
