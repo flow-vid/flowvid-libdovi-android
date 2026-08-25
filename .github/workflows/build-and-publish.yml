@@ -1,156 +1,173 @@
-# Builds libdovi + the FlowVid JNI bridge into an AAR and publishes it to a GitHub Release.
-# Triggered by a version tag.
-#
-# PREBUILT MODEL (2026-08-06): commit the four libdovi.a files + headers under `prebuilt/` to skip
-# the ~5 min Rust build on every run (the workflow auto-detects them). To seed `prebuilt/`, either
-# build locally or grab `libdovi-*.a` + `include/libdovi` from a previous release's assets (the
-# workflow publishes the .a files). Until `prebuilt/` exists, the workflow builds libdovi from
-# source as before.
-
-name: Build & publish AAR
+name: Build and publish libdovi AAR
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
 
 env:
+  LIBDOVI_REF: "d1abe0e27ff2c7ab3339614d06db9f8a058af6b2"
+  RUST_TOOLCHAIN: "1.92.0"
+  CARGO_C_VERSION: "0.10.24"
   NDK_VERSION: "27.2.12479018"
-  # Pin quietvoid/dovi_tool (the `dolby_vision` crate provides the C-compatible libdovi API).
-  LIBDOVI_REPO: "quietvoid/dovi_tool"
-  LIBDOVI_REF: "2.3.3"
   ABIS: "arm64-v8a armeabi-v7a x86 x86_64"
-  AAR_NAME: "flowvid-libdovi"
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write   # required to create GitHub Releases and upload the AAR
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout build recipe
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
-          distribution: "temurin"
+          distribution: temurin
           java-version: "17"
 
-      # Same as flowvid-media3-ffmpeg: setup-android puts `sdkmanager` on PATH.
-      - name: Android SDK + NDK
-        uses: android-actions/setup-android@v3
-      - name: Install NDK ${{ env.NDK_VERSION }}
-        run: sdkmanager --install "ndk;${{ env.NDK_VERSION }}"
-      - name: Export NDK home
-        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
 
-      # Prebuilt model: if all 4 libdovi.a files + headers are committed under prebuilt/, skip the
-      # Rust build entirely (the C library is the same; only the JNI .so is built by CMake).
-      - name: Check for prebuilt libdovi.a files
-        id: prebuilt
+      - name: Install pinned toolchains
         run: |
-          missing=0
-          for abi in ${{ env.ABIS }}; do
-            if [ ! -f "prebuilt/libdovi-$abi.a" ]; then missing=1; fi
-          done
-          if [ ! -d "prebuilt/include/libdovi" ]; then missing=1; fi
-          echo "has_prebuilt=$([ "$missing" = "0" ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal \
+            --target aarch64-linux-android \
+            --target armv7-linux-androideabi \
+            --target x86_64-linux-android \
+            --target i686-linux-android
+          cargo +"${RUST_TOOLCHAIN}" install cargo-c --version "${CARGO_C_VERSION}" --locked
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
 
-      - name: Cache cargo-c (skip the ~5 min source build on repeat runs)
-        if: steps.prebuilt.outputs.has_prebuilt == '0'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin
-            ~/.cargo/registry
-          # Bump the suffix when upgrading cargo-c or the Rust toolchain.
-          key: cargo-c-${{ runner.os }}-2026-08-06-v1
-
-      - name: Rust + cargo-c (builds the libdovi C library; Android cross env set per ABI below)
-        if: steps.prebuilt.outputs.has_prebuilt == '0'
+      - name: Check out exact dovi_tool source
         run: |
-          rustup update stable
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
-          if ! command -v cargo-cinstall >/dev/null 2>&1; then cargo install cargo-c --locked; fi
+          git init dovi_tool
+          git -C dovi_tool remote add origin https://github.com/quietvoid/dovi_tool.git
+          git -C dovi_tool fetch --depth 1 origin "${LIBDOVI_REF}"
+          git -C dovi_tool checkout --detach FETCH_HEAD
+          test "$(git -C dovi_tool rev-parse HEAD)" = "${LIBDOVI_REF}"
 
-      - name: Fetch dovi_tool (libdovi source) @ ${{ env.LIBDOVI_REF }}
-        if: steps.prebuilt.outputs.has_prebuilt == '0'
+      - name: Build libdovi C library for every ABI
         run: |
-          git clone --depth 1 --branch ${{ env.LIBDOVI_REF }} \
-            https://github.com/${{ env.LIBDOVI_REPO }} dovi_tool
-
-      - name: Build libdovi C library per ABI (cargo-c + NDK cross env)
-        if: steps.prebuilt.outputs.has_prebuilt == '0'
-        run: |
+          set -euo pipefail
           mkdir -p out
-          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          for abi in ${{ env.ABIS }}; do
-            case "$abi" in
-              arm64-v8a) t=aarch64-linux-android; cc=aarch64-linux-android26-clang ;;
-              armeabi-v7a) t=armv7-linux-androideabi; cc=armv7a-linux-androideabi26-clang ;;
-              x86) t=i686-linux-android; cc=i686-linux-android26-clang ;;
-              x86_64) t=x86_64-linux-android; cc=x86_64-linux-android26-clang ;;
+          NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for abi in ${ABIS}; do
+            case "${abi}" in
+              arm64-v8a) target=aarch64-linux-android; compiler=aarch64-linux-android26-clang ;;
+              armeabi-v7a) target=armv7-linux-androideabi; compiler=armv7a-linux-androideabi26-clang ;;
+              x86) target=i686-linux-android; compiler=i686-linux-android26-clang ;;
+              x86_64) target=x86_64-linux-android; compiler=x86_64-linux-android26-clang ;;
             esac
-            t_=$(echo "$t" | tr '-' '_')
-            tU=$(echo "$t_" | tr '[:lower:]' '[:upper:]')
-            export "CC_$t_=$NDK_BIN/$cc"
-            export "AR_$t_=$NDK_BIN/llvm-ar"
-            export "CARGO_TARGET_${tU}_LINKER=$NDK_BIN/$cc"
-            # cargo-c identifies the C-library package by its `capi` feature, so cd into the
-            # dolby_vision CRATE dir (dovi_tool/dolby_vision) — the current package then has
-            # `capi`. --target makes libdir default to `lib` (we force it anyway).
-            (cd dovi_tool/dolby_vision && cargo cinstall --release --target "$t" \
-              --features capi --libdir lib --prefix "$GITHUB_WORKSPACE/out/libdovi-$abi")
-            ls -la out/libdovi-$abi/lib/ out/libdovi-$abi/include/libdovi/
-            test -f out/libdovi-$abi/lib/libdovi.a
-            cp out/libdovi-$abi/lib/libdovi.a out/libdovi-$abi.a
+            target_env=$(echo "${target}" | tr '-' '_')
+            target_upper=$(echo "${target_env}" | tr '[:lower:]' '[:upper:]')
+            export "CC_${target_env}=${NDK_BIN}/${compiler}"
+            export "AR_${target_env}=${NDK_BIN}/llvm-ar"
+            export "CARGO_TARGET_${target_upper}_LINKER=${NDK_BIN}/${compiler}"
+            (cd dovi_tool/dolby_vision && cargo +"${RUST_TOOLCHAIN}" cinstall \
+              --release --target "${target}" --features capi --libdir lib \
+              --prefix "${GITHUB_WORKSPACE}/out/libdovi-${abi}")
+            cp "out/libdovi-${abi}/lib/libdovi.a" "out/libdovi-${abi}.a"
           done
 
-      # Prebuilt model: copy the committed .a files + headers into the same layout the build step
-      # produces, so the CMake steps below are identical either way.
-      - name: Use committed prebuilt libdovi.a files
-        if: steps.prebuilt.outputs.has_prebuilt == '1'
+      - name: Build JNI bridge for every ABI
         run: |
-          mkdir -p out
-          for abi in ${{ env.ABIS }}; do
-            cp prebuilt/libdovi-$abi.a out/libdovi-$abi.a
-          done
-          mkdir -p out/libdovi-arm64-v8a/include
-          cp -r prebuilt/include/libdovi out/libdovi-arm64-v8a/include/
-
-      - name: Configure + build JNI .so per ABI (CMake + NDK)
-        run: |
-          mkdir -p build && cd build
-          for abi in ${{ env.ABIS }}; do
-            toolchain="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-            cmake ../bridge \
-              -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
-              -DANDROID_ABI="$abi" \
+          set -euo pipefail
+          mkdir -p build out/aar/jni
+          for abi in ${ABIS}; do
+            cmake -S bridge -B "build/${abi}" \
+              -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="${abi}" \
               -DANDROID_PLATFORM=android-21 \
-              -DDOVI_LIBDOVI_STATIC_LIB="$GITHUB_WORKSPACE/out/libdovi-$abi.a" \
-              -DDOVI_LIBDOVI_INCLUDE_DIR="$GITHUB_WORKSPACE/out/libdovi-arm64-v8a/include"
-            cmake --build . --config Release
-            mkdir -p ../out/aar/jni/"$abi"
-            cp libflowvid_libdovi.so ../out/aar/jni/"$abi"/
-            rm -rf CMakeCache.txt CMakeFiles
+              -DCMAKE_BUILD_TYPE=Release \
+              -DDOVI_LIBDOVI_STATIC_LIB="${GITHUB_WORKSPACE}/out/libdovi-${abi}.a" \
+              -DDOVI_LIBDOVI_INCLUDE_DIR="${GITHUB_WORKSPACE}/out/libdovi-arm64-v8a/include"
+            cmake --build "build/${abi}" --config Release
+            mkdir -p "out/aar/jni/${abi}"
+            cp "build/${abi}/libflowvid_libdovi.so" "out/aar/jni/${abi}/"
           done
 
-      - name: Assemble AAR
+      - name: Assemble and verify AAR
+        shell: bash
         run: |
-          cd out/aar
-          cp "$GITHUB_WORKSPACE/aar/AndroidManifest.xml" AndroidManifest.xml
-          touch R.txt
-          zip -r "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar" AndroidManifest.xml R.txt jni
-          ls -la "$GITHUB_WORKSPACE/${{ env.AAR_NAME }}-release.aar"
+          set -euo pipefail
+          cp aar/AndroidManifest.xml out/aar/AndroidManifest.xml
+          touch out/aar/R.txt
+          find out/aar -exec touch -t 198001010000 {} +
+          mkdir -p dist
+          (cd out/aar && find . -type f -printf '%P\0' | sort -z | xargs -0 zip -X "${GITHUB_WORKSPACE}/dist/flowvid-libdovi-${GITHUB_REF_NAME}.aar")
+          for abi in ${ABIS}; do
+            unzip -l "dist/flowvid-libdovi-${GITHUB_REF_NAME}.aar" "jni/${abi}/libflowvid_libdovi.so" | grep -q libflowvid_libdovi.so
+            cp "out/libdovi-${abi}.a" "dist/libdovi-${abi}.a"
+          done
+          cat > dist/build-manifest.txt <<EOF
+          recipe_commit=${GITHUB_SHA}
+          libdovi_commit=${LIBDOVI_REF}
+          rust_toolchain=${RUST_TOOLCHAIN}
+          cargo_c_version=${CARGO_C_VERSION}
+          ndk_version=${NDK_VERSION}
+          android_platform=21
+          abis=arm64-v8a,armeabi-v7a,x86,x86_64
+          EOF
+          (cd dist && sha256sum *.aar *.a build-manifest.txt > SHA256SUMS.txt)
+          cat dist/build-manifest.txt
+          cat dist/SHA256SUMS.txt
 
-      - name: Publish AAR (+ libdovi.a, to seed prebuilt/) to GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          files: |
-            ${{ env.AAR_NAME }}-release.aar
-            out/libdovi-arm64-v8a.a
-            out/libdovi-armeabi-v7a.a
-            out/libdovi-x86.a
-            out/libdovi-x86_64.a
-          generate_release_notes: false
+          name: flowvid-libdovi-${{ github.ref_name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attest release evidence
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            dist/*.aar
+            dist/SHA256SUMS.txt
+
+      - name: Publish immutable GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          state=$(gh release view "${tag}" --json isDraft,isImmutable,targetCommitish 2>/dev/null || true)
+
+          if [ -z "${state}" ]; then
+            gh release create "${tag}" --draft --target "${GITHUB_SHA}" \
+              --title "FlowVid libdovi Android ${tag}" \
+              --notes "Pinned four-ABI libdovi build with manifest, checksums and provenance."
+          elif [ "$(jq -r '.isImmutable' <<<"${state}")" = "true" ]; then
+            for file in dist/*; do
+              name=$(basename "${file}")
+              local_digest="sha256:$(sha256sum "${file}" | cut -d' ' -f1)"
+              remote_digest=$(gh release view "${tag}" --json assets \
+                --jq ".assets[] | select(.name == \"${name}\") | .digest")
+              test "${remote_digest}" = "${local_digest}"
+            done
+            echo "Immutable release ${tag} already matches this build."
+            exit 0
+          else
+            test "$(jq -r '.isDraft' <<<"${state}")" = "true"
+            test "$(jq -r '.targetCommitish' <<<"${state}")" = "${GITHUB_SHA}"
+          fi
+
+          gh release upload "${tag}" dist/* --clobber
+          gh release edit "${tag}" --draft=false
+
+          test "$(gh release view "${tag}" --json isImmutable --jq '.isImmutable')" = "true"
+          for file in dist/*; do
+            name=$(basename "${file}")
+            local_digest="sha256:$(sha256sum "${file}" | cut -d' ' -f1)"
+            remote_digest=$(gh release view "${tag}" --json assets \
+              --jq ".assets[] | select(.name == \"${name}\") | .digest")
+            test "${remote_digest}" = "${local_digest}"
+          done

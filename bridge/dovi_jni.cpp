@@ -10,18 +10,14 @@
 //     via dovi_convert_rpu_with_mode / dovi_write_unspec62_nalu,
 //   - never touch the base-layer bytes (no re-encode).
 //
-// The bridge registers its natives via JNI_OnLoad + RegisterNatives, so the consuming
-// app's Kotlin class can live in any package (System.loadLibrary("flowvid_libdovi")).
-//
-// SCAFFOLD: the NAL-walk below is intentionally minimal and mirrors the structure of
-// FlowVidTV's own HevcDvRpuStripper (strip path). Reconcile the exact libdovi parse
-// entry points (dovi_parse_unspec62_nalu vs dovi_parse_rpu) against the pinned
-// rpu_parser.h on first build. Verified only after a CI run + a device test.
+// Native methods use name-based JNI exports for com.flowvid.libdovi.DoviBridge. This avoids
+// class-loader lookup in JNI_OnLoad and is shared by the Android and Android TV clients.
 
 #include <jni.h>
 #include <android/log.h>
 #include <cstring>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #define LOG_TAG "FlowVidLibDovi"
@@ -51,7 +47,7 @@ constexpr int NAL_FORMAT_ANNEX_B = 0;
 
 int nalTypeAt(const uint8_t* p) { return (p[0] >> 1) & 0x3F; }
 
-// Convert one RPU NAL payload (raw RPU bytes, no NAL header) to Profile 8.1.
+// Convert one complete RPU NAL (including its HEVC NAL header) to Profile 8.1.
 // Returns the number of bytes written to out, or 0 on failure.
 int convertRpuPayload(const uint8_t* rpu, size_t rpuLen, uint8_t* out, size_t outCap, int mode) {
 #if DOVI_REAL_LINKED
@@ -65,13 +61,14 @@ int convertRpuPayload(const uint8_t* rpu, size_t rpuLen, uint8_t* out, size_t ou
     // opaque and read via dovi_rpu_get_error() (there is no dovi_has_error in the C API).
     DoviRpuOpaque* parsed = dovi_parse_unspec62_nalu(rpu, rpuLen);
     if (parsed == nullptr || dovi_rpu_get_error(parsed) != nullptr) {
-        const char* err1 = (parsed != nullptr) ? dovi_rpu_get_error(parsed) : nullptr;
+        const char* firstError = (parsed != nullptr) ? dovi_rpu_get_error(parsed) : nullptr;
+        const std::string firstErrorCopy = firstError != nullptr ? firstError : "null";
         if (parsed != nullptr) dovi_rpu_free(parsed);
         parsed = dovi_parse_rpu(rpu, rpuLen);
         if (parsed == nullptr || dovi_rpu_get_error(parsed) != nullptr) {
             if (logOnce(s_failLogs, 5)) {
                 LOGW("convertRpuPayload: parse failed len=%zu unspec62_err=%s rpu_err=%s",
-                     rpuLen, err1 ? err1 : "null",
+                     rpuLen, firstErrorCopy.c_str(),
                      (parsed != nullptr && dovi_rpu_get_error(parsed)) ? dovi_rpu_get_error(parsed) : "null");
             }
             if (parsed != nullptr) dovi_rpu_free(parsed);
@@ -129,6 +126,10 @@ int processSample(const uint8_t* sample, int sampleLen, int nalFormat,
     }
 
     if (nalFormat == NAL_FORMAT_LENGTH_DELIMITED) {
+        if (nalLengthFieldLength < 1 || nalLengthFieldLength > 4) {
+            LOGW("processSample: invalid NAL length field=%d", nalLengthFieldLength);
+            return 0;
+        }
         std::vector<uint8_t> rewritten;
         rewritten.reserve(sampleLen + 64);
         int pos = 0;
@@ -152,9 +153,13 @@ int processSample(const uint8_t* sample, int sampleLen, int nalFormat,
                 ? (((sample[nalStart] & 0x01) << 5) | ((sample[nalStart + 1] >> 3) & 0x1F))
                 : 0;
             if (type == NAL_TYPE_DV_RPU && convertDovi && !stripDoviRpu) {
-                uint8_t* dst = out + rewritten.size();
-                int w = convertRpuPayload(sample + nalStart, nalSize, dst,
-                                          outCap - static_cast<int>(rewritten.size()), doviMode);
+                if (rewritten.size() + static_cast<size_t>(nalLengthFieldLength) >= static_cast<size_t>(outCap)) {
+                    LOGW("processSample: no output space for converted RPU prefix");
+                    return 0;
+                }
+                const size_t convertedCap = static_cast<size_t>(outCap) - rewritten.size() - nalLengthFieldLength;
+                std::vector<uint8_t> converted(convertedCap);
+                int w = convertRpuPayload(sample + nalStart, nalSize, converted.data(), converted.size(), doviMode);
                 if (w <= 0) {
                     // Conversion failed -> fall back (app retries strip/mpv).
                     LOGW("processSample: RPU conversion failed len=%u (falling back)", nalSize);
@@ -164,19 +169,27 @@ int processSample(const uint8_t* sample, int sampleLen, int nalFormat,
                 for (int i = nalLengthFieldLength - 1; i >= 0; --i) {
                     rewritten.push_back(static_cast<uint8_t>((w >> (i * 8)) & 0xFF));
                 }
-                rewritten.insert(rewritten.end(), dst, dst + w);
+                rewritten.insert(rewritten.end(), converted.begin(), converted.begin() + w);
                 ++convertedCount;
                 changed = true;
             } else if (type == NAL_TYPE_DV_EL || (type == NAL_TYPE_DV_RPU && stripDoviRpu) || layerId > 0) {
                 ++droppedCount;
                 changed = true; // drop EL / RPU
             } else {
+                if (rewritten.size() + static_cast<size_t>(nalLengthFieldLength) + nalSize > static_cast<size_t>(outCap)) {
+                    LOGW("processSample: output capacity exceeded while copying NAL");
+                    return 0;
+                }
                 for (int i = nalLengthFieldLength - 1; i >= 0; --i) {
                     rewritten.push_back(static_cast<uint8_t>((nalSize >> (i * 8)) & 0xFF));
                 }
                 rewritten.insert(rewritten.end(), sample + nalStart, sample + nalStart + nalSize);
             }
             pos = nalStart + static_cast<int>(nalSize);
+        }
+        if (pos != sampleLen) {
+            LOGW("processSample: trailing malformed bytes pos=%d sampleLen=%d", pos, sampleLen);
+            return 0;
         }
         if (!changed) return -1;
         static size_t s_logs = 0;
@@ -185,6 +198,7 @@ int processSample(const uint8_t* sample, int sampleLen, int nalFormat,
                  sampleLen, rewritten.size(), convertedCount, droppedCount, convertDovi ? 1 : 0,
                  stripDoviRpu ? 1 : 0, doviMode);
         }
+        if (rewritten.size() > static_cast<size_t>(outCap)) return 0;
         std::memcpy(out, rewritten.data(), rewritten.size());
         return static_cast<int>(rewritten.size());
     }
@@ -250,6 +264,11 @@ Java_com_flowvid_libdovi_DoviBridge_nativeProcessVideoSample(
     jint doviMode, jboolean stripDoviRpu) {
     if (sample == nullptr || outBuffer == nullptr || sampleLen <= 0) {
         LOGW("nativeProcessVideoSample: bad input sample=%p out=%p len=%d", (void*)sample, (void*)outBuffer, (int)sampleLen);
+        return 0;
+    }
+    const jsize inputSize = env->GetArrayLength(sample);
+    if (sampleLen > inputSize) {
+        LOGW("nativeProcessVideoSample: sampleLen=%d exceeds Java array=%d", (int)sampleLen, (int)inputSize);
         return 0;
     }
     static size_t s_logs = 0;

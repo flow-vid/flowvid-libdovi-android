@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # The FlowVid JNI bridge + libdovi, packaged as a shared library.
-# The bridge uses JNI_OnLoad + RegisterNatives (no app-package-name coupling).
+# The bridge uses name-based JNI exports for com.flowvid.libdovi.DoviBridge.
 add_library(flowvid_libdovi SHARED dovi_jni.cpp)
 
 # Prebuilt libdovi C static library (.a) + its headers, passed by the CI workflow.

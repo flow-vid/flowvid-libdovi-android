@@ -9,10 +9,6 @@ out/
 local-build/
 build-cmake-*/
 
-# Prebuilt libdovi.a files + headers are committed on purpose (prebuilt CI model).
-!prebuilt/
-!prebuilt/**
-
 # Gradle (kept minimal — this repo is CI-build oriented)
 .gradle/
 build/
