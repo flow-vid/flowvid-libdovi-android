@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to tag and publish (e.g. 0.1.3). Leave empty for a build-only run that publishes nothing."
+        required: false
+        default: ""
 
 env:
   LIBDOVI_REF: "d1abe0e27ff2c7ab3339614d06db9f8a058af6b2"
@@ -22,6 +27,26 @@ jobs:
     steps:
       - name: Checkout build recipe
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # One run does the whole release. A manual run WITH a version behaves exactly like pushing
+      # the tag "v<version>": the tag is created at this commit in the publish step below and the
+      # immutable release is published in the same run. A manual run without a version is a
+      # build-only check and publishes nothing, as before. A tag push behaves as it always has.
+      - name: Resolve release tag
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"; release=1
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            tag="v${{ inputs.version }}"
+            [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] || { echo "version must look like 0.1.3"; exit 1; }
+            release=1
+          else
+            tag="${GITHUB_REF_NAME}"; release=0
+          fi
+          echo "REL_TAG=${tag}" >> "${GITHUB_ENV}"
+          echo "RELEASE=${release}" >> "${GITHUB_ENV}"
+          echo "tag=${tag} release=${release}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -99,9 +124,9 @@ jobs:
           touch out/aar/R.txt
           find out/aar -exec touch -t 198001010000 {} +
           mkdir -p dist
-          (cd out/aar && find . -type f -printf '%P\0' | sort -z | xargs -0 zip -X "${GITHUB_WORKSPACE}/dist/flowvid-libdovi-${GITHUB_REF_NAME}.aar")
+          (cd out/aar && find . -type f -printf '%P\0' | sort -z | xargs -0 zip -X "${GITHUB_WORKSPACE}/dist/flowvid-libdovi-${REL_TAG}.aar")
           for abi in ${ABIS}; do
-            unzip -l "dist/flowvid-libdovi-${GITHUB_REF_NAME}.aar" "jni/${abi}/libflowvid_libdovi.so" | grep -q libflowvid_libdovi.so
+            unzip -l "dist/flowvid-libdovi-${REL_TAG}.aar" "jni/${abi}/libflowvid_libdovi.so" | grep -q libflowvid_libdovi.so
             cp "out/libdovi-${abi}.a" "dist/libdovi-${abi}.a"
           done
           cat > dist/build-manifest.txt <<EOF
@@ -120,12 +145,12 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: flowvid-libdovi-${{ github.ref_name }}
+          name: flowvid-libdovi-${{ env.REL_TAG }}
           path: dist/*
           if-no-files-found: error
 
       - name: Attest release evidence
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE == '1'
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
         with:
           subject-path: |
@@ -133,12 +158,19 @@ jobs:
             dist/SHA256SUMS.txt
 
       - name: Publish immutable GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="${REL_TAG}"
+          # A manual run with a version has no tag yet: create it at this commit, so the release,
+          # the attestation and "git checkout v..." all agree. A failed build never gets a tag,
+          # because this only runs after the build and verification steps succeeded.
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            git tag "${tag}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${tag}"
+          fi
           state=$(gh release view "${tag}" --json isDraft,isImmutable,targetCommitish 2>/dev/null || true)
 
           if [ -z "${state}" ]; then
