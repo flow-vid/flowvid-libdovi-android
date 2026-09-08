@@ -36,8 +36,9 @@ A release contains the versioned AAR, four static `libdovi` archives, `build-man
 `SHA256SUMS.txt` and a GitHub build-provenance attestation. GitHub Actions dependencies are pinned to
 full commit SHAs.
 
-The current immutable release is [`v0.1.3`](../../releases/tag/v0.1.3). Its AAR SHA-256 is
-`a80328c83e60843390278e2fd0522d9fef76d3048543bb965e8116ef2e0f141c`. From this release the JNI
+The current immutable release is [`v0.1.4`](../../releases/tag/v0.1.4). Its AAR SHA-256 is
+`a80328c83e60843390278e2fd0522d9fef76d3048543bb965e8116ef2e0f141c`. It is the same build as the earlier v0.1.3 (GitHub reserves the tag names of immutable
+releases permanently, so it was republished under a new tag after the repository was recreated). From v0.1.3 on the JNI
 library is stripped (`--strip-unneeded`, dynamic symbols kept), which took the AAR from 7.7 MB to 3.1 MB.
 
 Maintainers create a later release by running the workflow with a `version` input (which tags and
