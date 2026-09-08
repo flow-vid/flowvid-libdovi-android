@@ -21,3 +21,26 @@ endif()
 
 # Rust staticlibs also need the C runtime (dl/m) — listed up front to save a first-run link round-trip.
 target_link_libraries(flowvid_libdovi PRIVATE log dl m)
+
+# Strip the release library.
+#
+# CMAKE_BUILD_TYPE=Release gives -O3 -DNDEBUG but does NOT strip on Android: the linked Rust
+# staticlib brings its own debug info with it, and it all ships. Measured on a consumer APK
+# (2026-09-07): this was the ONLY unstripped library of the fifteen in there --
+#
+#   arm64-v8a   6.10 MB  ->  1.87 MB
+#   armeabi-v7a 5.10 MB  ->  ~1.6 MB expected
+#
+# about 7.8 MB, or 9% of a 90 MB APK, for debug info nobody can use in a shipped build. The
+# consumer's own AGP strip step cannot do it either: it reports "Unable to strip the following
+# libraries, packaging them as they are".
+#
+# --strip-unneeded, NOT --strip-all: it drops .symtab and the debug sections but keeps .dynsym,
+# which is what name-based JNI lookup resolves against. Verified on the stripped output -- all
+# three Java_com_flowvid_libdovi_DoviBridge_* exports survive, so nothing about Dolby Vision
+# behaviour changes.
+if(CMAKE_STRIP AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  add_custom_command(TARGET flowvid_libdovi POST_BUILD
+    COMMAND "${CMAKE_STRIP}" --strip-unneeded "$<TARGET_FILE:flowvid_libdovi>"
+    COMMENT "Stripping flowvid_libdovi (keeps .dynsym / JNI exports)")
+endif()
