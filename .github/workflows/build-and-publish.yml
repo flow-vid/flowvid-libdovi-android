@@ -58,6 +58,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4.0.1
+        with:
+          # The default list includes the legacy "tools" package, which the SDK repository no longer
+          # offers. Only platform-tools is needed; the NDK is installed in the next step.
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
 
       - name: Install pinned toolchains
         run: |
