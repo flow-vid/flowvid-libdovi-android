@@ -32,6 +32,9 @@ is populated as a draft, checked by digest, and only then published under GitHub
 | Android platform | API 21 |
 | ABIs | arm64-v8a, armeabi-v7a, x86, x86_64 |
 
+From v0.1.5 on the 64-bit libraries are linked for 16 KB memory pages. The workflow checks the
+alignment and the GNU build-id of the stripped libraries before it publishes.
+
 A release contains the versioned AAR, four static `libdovi` archives, `build-manifest.txt`,
 `SHA256SUMS.txt` and a GitHub build-provenance attestation. GitHub Actions dependencies are pinned to
 full commit SHAs.

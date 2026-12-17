@@ -33,12 +33,14 @@ jobs:
       # immutable release is published in the same run. A manual run without a version is a
       # build-only check and publishes nothing, as before. A tag push behaves as it always has.
       - name: Resolve release tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             tag="${GITHUB_REF_NAME}"; release=1
-          elif [[ -n "${{ inputs.version }}" ]]; then
-            tag="v${{ inputs.version }}"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            tag="v${INPUT_VERSION}"
             [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] || { echo "version must look like 0.1.3"; exit 1; }
             release=1
           else
@@ -114,6 +116,23 @@ jobs:
             cmake --build "build/${abi}" --config Release
             mkdir -p "out/aar/jni/${abi}"
             cp "build/${abi}/libflowvid_libdovi.so" "out/aar/jni/${abi}/"
+          done
+
+      # The stripped library that ships: 16 KB segment alignment on the 64-bit ABIs, a build-id everywhere.
+      - name: Check page alignment and build-id
+        run: |
+          set -euo pipefail
+          readelf="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for abi in ${ABIS}; do
+            so="out/aar/jni/${abi}/libflowvid_libdovi.so"
+            "${readelf}" -n "${so}" | grep -q "Build ID" || { echo "${abi}: no build-id"; exit 1; }
+            case "${abi}" in arm64-v8a|x86_64) ;; *) continue ;; esac
+            aligns=$("${readelf}" -lW "${so}" | awk '$1 == "LOAD" { print $NF }')
+            test -n "${aligns}" || { echo "${abi}: no LOAD segments read"; exit 1; }
+            for a in ${aligns}; do
+              (( a >= 16384 )) || { echo "${abi}: LOAD alignment ${a}, needs 0x4000"; exit 1; }
+            done
+            echo "${abi}: 16 KB aligned"
           done
 
       - name: Assemble and verify AAR

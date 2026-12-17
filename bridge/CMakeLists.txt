@@ -22,6 +22,16 @@ endif()
 # Rust staticlibs also need the C runtime (dl/m) — listed up front to save a first-run link round-trip.
 target_link_libraries(flowvid_libdovi PRIVATE log dl m)
 
+# 64-bit Android devices can use 16 KB memory pages. NDK r27 still links for 4 KB by default, so the
+# segment alignment is set here; it has no effect on devices with 4 KB pages.
+if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+  target_link_options(flowvid_libdovi PRIVATE "-Wl,-z,max-page-size=16384")
+endif()
+
+# The app only needs the JNI entry points. Hiding the symbols of the static libraries lets the linker drop
+# the code nothing uses.
+target_link_options(flowvid_libdovi PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--gc-sections")
+
 # Strip the release library.
 #
 # CMAKE_BUILD_TYPE=Release gives -O3 -DNDEBUG but does NOT strip on Android: the linked Rust
